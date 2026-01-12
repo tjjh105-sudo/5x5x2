@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>5x5x2 L型三連方填充模型 - 分開空格版</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #f0f2f5;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        }
+        #info {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            background: rgba(255, 255, 255, 0.9);
+            padding: 20px;
+            border-radius: 16px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.1);
+            pointer-events: none;
+            max-width: 320px;
+            border: 1px solid rgba(255, 255, 255, 0.5);
+            backdrop-filter: blur(10px);
+            z-index: 10;
+        }
+        #controls-panel {
+            position: absolute;
+            bottom: 30px;
+            left: 20px;
+            background: rgba(255, 255, 255, 0.9);
+            padding: 15px;
+            border-radius: 16px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.1);
+            z-index: 100;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            pointer-events: auto;
+            max-height: 80vh;
+            overflow-y: auto;
+        }
+        .control-group {
+            display: flex;
+            flex-direction: column;
+            gap: 5px;
+            border-bottom: 1px solid #eee;
+            padding-bottom: 8px;
+        }
+        .slider-row {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        label { font-size: 13px; font-weight: bold; width: 80px; }
+        input[type=range] { flex: 1; cursor: pointer; }
+        select {
+            padding: 8px;
+            border-radius: 8px;
+            border: 1px solid #ddd;
+            font-size: 13px;
+            width: 100%;
+            background: white;
+        }
+        h1 { margin: 0 0 8px 0; font-size: 18px; color: #1a1a1a; }
+        p { margin: 0; font-size: 14px; color: #4b5563; line-height: 1.6; }
+        #canvas-container { width: 100vw; height: 100vh; cursor: grab; }
+        #status { font-size: 12px; color: #4f46e5; font-weight: bold; margin-top: 5px; }
+        .hole-label { color: #8b0000; font-size: 12px; margin-bottom: 2px; }
+    </style>
+</head>
+<body>
+
+    <div id="info">
+        <h1>L 型三連方填充驗證</h1>
+        <p>空間：$5 \times 5 \times 2$ (50格)</p>
+        <p>組件：16 個 <b>L-trominoes</b></p>
+        <p id="mode-text">當前模式：分開兩格</p>
+        <div id="status">正在初始化...</div>
+    </div>
+
+    <div id="controls-panel">
+        <div class="control-group">
+            <label>空格模式:</label>
+            <select id="holeMode">
+                <option value="separated" selected>分開兩格 (獨立座標)</option>
+                <option value="horizontal">同層連續 (水平 1x2)</option>
+                <option value="vertical">垂直跨層 (柱狀 1x1x2)</option>
+            </select>
+        </div>
+
+        <!-- 空格 1 控制 -->
+        <div class="control-group">
+            <div class="hole-label">● 第一個空格位置</div>
+            <div class="slider-row">
+                <label>X1 軸:</label>
+                <input type="range" id="posX" min="0" max="4" value="0">
+            </div>
+            <div class="slider-row">
+                <label>Y1 層:</label>
+                <input type="range" id="posY" min="0" max="1" value="0">
+            </div>
+            <div class="slider-row">
+                <label>Z1 軸:</label>
+                <input type="range" id="posZ" min="0" max="4" value="0">
+            </div>
+        </div>
+
+        <!-- 空格 2 控制 (僅在分開模式顯示) -->
+        <div id="hole2-controls" class="control-group">
+            <div class="hole-label">● 第二個空格位置</div>
+            <div class="slider-row">
+                <label>X2 軸:</label>
+                <input type="range" id="posX2" min="0" max="4" value="4">
+            </div>
+            <div class="slider-row">
+                <label>Y2 層:</label>
+                <input type="range" id="posY2" min="0" max="1" value="1">
+            </div>
+            <div class="slider-row">
+                <label>Z2 軸:</label>
+                <input type="range" id="posZ2" min="0" max="4" value="4">
+            </div>
+        </div>
+
+        <p style="font-size: 11px; color: #999;">分開的空格會使空間連通性變複雜。</p>
+    </div>
+
+    <div id="canvas-container"></div>
+
+    <script>
+        let scene, camera, renderer, mainGroup;
+        let isDragging = false;
+        let previousMousePosition = { x: 0, y: 0 };
+
+        const colors = [
+            0xff595e, 0xffca3a, 0x8ac926, 0x1982c4, 0x6a4c93, 
+            0x42a5f5, 0xff7043, 0x26a69a, 0xec407a, 0xab47bc, 
+            0x7e57c2, 0x5c6bc0, 0x26c6da, 0x9ccc65, 0xd4e157, 0xffa726
+        ];
+
+        const L_ORIENTATIONS = [];
+        function generateLOrientations() {
+            const dirs = [[1,0,0], [-1,0,0], [0,1,0], [0,-1,0], [0,0,1], [0,0,-1]];
+            const seen = new Set();
+            for (let i = 0; i < dirs.length; i++) {
+                for (let j = 0; j < dirs.length; j++) {
+                    if (Math.abs(dirs[i][0]*dirs[j][0] + dirs[i][1]*dirs[j][1] + dirs[i][2]*dirs[j][2]) < 0.1) {
+                        const orient = [[0,0,0], dirs[i], dirs[j]];
+                        const key = orient.map(o => o.join(',')).sort().join('|');
+                        if (!seen.has(key)) {
+                            seen.add(key);
+                            L_ORIENTATIONS.push(orient);
+                        }
+                    }
+                }
+            }
+        }
+        generateLOrientations();
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0xf0f2f5);
+            camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(11, 10, 13);
+            camera.lookAt(0, 0, 0);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+            scene.add(new THREE.AmbientLight(0xffffff, 0.8));
+            const dirLight = new THREE.DirectionalLight(0xffffff, 0.4);
+            dirLight.position.set(10, 20, 15);
+            scene.add(dirLight);
+
+            mainGroup = new THREE.Group();
+            scene.add(mainGroup);
+            
+            updateLayout();
+            setupControls();
+
+            document.querySelectorAll('input, select').forEach(el => el.oninput = updateLayout);
+            window.addEventListener('resize', onWindowResize, false);
+        }
+
+        function solveTiling(grid, pieces) {
+            let x = -1, y = -1, z = -1;
+            let found = false;
+            for (let j = 0; j < 2; j++) {
+                for (let i = 0; i < 5; i++) {
+                    for (let k = 0; k < 5; k++) {
+                        if (grid[i][j][k] === null) {
+                            x = i; y = j; z = k;
+                            found = true; break;
+                        }
+                    }
+                    if (found) break;
+                }
+                if (found) break;
+            }
+            if (!found) return true;
+
+            for (const orient of L_ORIENTATIONS) {
+                for (let pIdx = 0; pIdx < 3; pIdx++) {
+                    const offset = orient[pIdx];
+                    const base = [x - offset[0], y - offset[1], z - offset[2]];
+                    const cells = orient.map(o => [base[0] + o[0], base[1] + o[1], base[2] + o[2]]);
+
+                    if (cells.every(c => 
+                        c[0] >= 0 && c[0] < 5 && 
+                        c[1] >= 0 && c[1] < 2 && 
+                        c[2] >= 0 && c[2] < 5 && 
+                        grid[c[0]][c[1]][c[2]] === null
+                    )) {
+                        const color = colors[pieces.length % colors.length];
+                        cells.forEach(c => grid[c[0]][c[1]][c[2]] = color);
+                        pieces.push({ color, coords: cells });
+                        if (solveTiling(grid, pieces)) return true;
+                        pieces.pop();
+                        cells.forEach(c => grid[c[0]][c[1]][c[2]] = null);
+                    }
+                }
+            }
+            return false;
+        }
+
+        function updateLayout() {
+            while(mainGroup.children.length > 0){ mainGroup.remove(mainGroup.children[0]); }
+            
+            const mode = document.getElementById('holeMode').value;
+            const h2Controls = document.getElementById('hole2-controls');
+            const hYSlider = document.getElementById('posY');
+            const hZSlider = document.getElementById('posZ');
+
+            let holeCoords = [];
+            
+            const x1 = parseInt(document.getElementById('posX').value);
+            const y1 = parseInt(document.getElementById('posY').value);
+            const z1 = parseInt(document.getElementById('posZ').value);
+
+            if (mode === 'separated') {
+                h2Controls.style.display = 'block';
+                hYSlider.parentElement.style.opacity = '1';
+                hZSlider.max = 4;
+                
+                const x2 = parseInt(document.getElementById('posX2').value);
+                const y2 = parseInt(document.getElementById('posY2').value);
+                const z2 = parseInt(document.getElementById('posZ2').value);
+                
+                holeCoords = [[x1, y1, z1], [x2, y2, z2]];
+                // 如果座標重疊，視為同一格（這會導致填充失敗，因為總格數變為 49）
+                document.getElementById('mode-text').innerText = "當前模式：分開兩格 (獨立位置)";
+            } else if (mode === 'horizontal') {
+                h2Controls.style.display = 'none';
+                hYSlider.parentElement.style.opacity = '1';
+                hZSlider.max = 3;
+                const zVal = Math.min(z1, 3);
+                holeCoords = [[x1, y1, zVal], [x1, y1, zVal + 1]];
+                document.getElementById('mode-text').innerText = "當前模式：同層連續 (1x2)";
+            } else {
+                h2Controls.style.display = 'none';
+                hYSlider.parentElement.style.opacity = '0.3';
+                hZSlider.max = 4;
+                holeCoords = [[x1, 0, z1], [x1, 1, z1]];
+                document.getElementById('mode-text').innerText = "當前模式：垂直跨層 (1x1x2)";
+            }
+            
+            const grid = Array(5).fill().map(() => Array(2).fill().map(() => Array(5).fill(null)));
+            
+            // 檢查是否重疊
+            if (holeCoords.length === 2 && 
+                holeCoords[0][0] === holeCoords[1][0] && 
+                holeCoords[0][1] === holeCoords[1][1] && 
+                holeCoords[0][2] === holeCoords[1][2]) {
+                document.getElementById('status').innerText = "警告：兩個空格座標重疊！剩餘格數不正確。";
+            } else {
+                holeCoords.forEach(c => grid[c[0]][c[1]][c[2]] = 'HOLE');
+                const pieces = [];
+                const success = solveTiling(grid, pieces);
+                renderGrid(pieces, holeCoords);
+                document.getElementById('status').innerText = success ? "填充成功！(16個組件)" : "此配置無法被 L-trominoes 填滿。";
+            }
+        }
+
+        function renderGrid(pieces, holes) {
+            const size = 1;
+            const gap = 0.05;
+            const ox = (5 * size + 4 * gap) / 2 - (size / 2);
+            const oy = (2 * size + 1 * gap) / 2 - (size / 2);
+            const oz = (5 * size + 4 * gap) / 2 - (size / 2);
+
+            pieces.forEach(p => {
+                p.coords.forEach(c => mainGroup.add(createCube(c, p.color, 0.7, ox, oy, oz, size, gap)));
+            });
+            holes.forEach(c => mainGroup.add(createCube(c, 0x8b0000, 1.0, ox, oy, oz, size, gap, true)));
+        }
+
+        function createCube(coord, color, opacity, ox, oy, oz, s, g, isHole = false) {
+            const geometry = new THREE.BoxGeometry(s, s, s);
+            const material = new THREE.MeshPhongMaterial({
+                color: color,
+                transparent: true,
+                opacity: opacity,
+                shininess: isHole ? 120 : 40,
+                side: THREE.DoubleSide
+            });
+            const cube = new THREE.Mesh(geometry, material);
+            cube.position.set(coord[0]*(s+g)-ox, coord[1]*(s+g)-oy, coord[2]*(s+g)-oz);
+            const edges = new THREE.EdgesGeometry(geometry);
+            cube.add(new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ 
+                color: isHole ? 0xffffff : 0x000000, 
+                transparent: true, 
+                opacity: 0.2 
+            })));
+            return cube;
+        }
+
+        function setupControls() {
+            const container = document.getElementById('canvas-container');
+            const onMove = (x, y) => {
+                if (isDragging) {
+                    const deltaX = x - previousMousePosition.x;
+                    const deltaY = y - previousMousePosition.y;
+                    const qX = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), deltaY * 0.005);
+                    const qY = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), deltaX * 0.005);
+                    mainGroup.quaternion.multiplyQuaternions(qY, mainGroup.quaternion);
+                    mainGroup.quaternion.multiplyQuaternions(qX, mainGroup.quaternion);
+                }
+                previousMousePosition = { x, y };
+            };
+            container.onmousedown = () => isDragging = true;
+            window.onmouseup = () => isDragging = false;
+            window.onmousemove = (e) => onMove(e.clientX, e.clientY);
+            container.ontouchstart = (e) => {
+                isDragging = true;
+                previousMousePosition = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+            };
+            window.ontouchend = () => isDragging = false;
+            window.ontouchmove = (e) => {
+                onMove(e.touches[0].clientX, e.touches[0].clientY);
+                e.preventDefault();
+            };
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            if (!isDragging) mainGroup.rotation.y += 0.002;
+            renderer.render(scene, camera);
+        }
+
+        window.onload = () => { init(); animate(); };
+    </script>
+</body>
+</html>
